@@ -6,12 +6,15 @@ using Microsoft.IdentityModel.Logging;
 using Microsoft.Identity.Web;
 using Microsoft.OpenApi.Models;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Http.Timeouts;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+
+builder.Services.AddRequestTimeouts();
 
 builder.Services.AddCors(options =>
 {
@@ -137,10 +140,7 @@ app.UseCors("MyPolicy");
 
 //app.UseAuthorization();
 
-app.UseEndpoints(endpoints =>
-{
-    endpoints.MapControllers().RequireCors("MyPolicy");
-});
+
 
 app.Use(async (context, next) =>
 {
@@ -148,6 +148,30 @@ app.Use(async (context, next) =>
     await next();
 });
 
+
+app.UseRequestTimeouts();
+
 app.MapReverseProxy();
+
+app.UseEndpoints(endpoints =>
+{
+    endpoints.MapControllers().RequireCors("MyPolicy");
+});
+
+// Example of a simple endpoint with request timeout, should start without debugging for test
+app.MapGet("/time-out", [RequestTimeout(1000)] async (HttpContext context) =>
+{
+    try
+    {
+        await Task.Delay(TimeSpan.FromSeconds(10), context.RequestAborted);
+    }
+    catch (TaskCanceledException)
+    {
+        return Results.Content("Timeout!", "text/plain");
+    }
+
+    return Results.Content("No timeout.", "text/plain");
+});
+    //.WithRequestTimeout(TimeSpan.FromSeconds(1));
 
 app.Run();
