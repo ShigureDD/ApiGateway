@@ -1,20 +1,36 @@
 
+using ApiGateway.Infrastructure.Swagger;
+using Asp.Versioning;
+using Asp.Versioning.ApiExplorer;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
-using Microsoft.IdentityModel.Logging;
-using Microsoft.Identity.Web;
-using Microsoft.OpenApi.Models;
-using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Http.Timeouts;
+using Microsoft.Extensions.Options;
+using Microsoft.Identity.Web;
+using Microsoft.IdentityModel.Logging;
+using Microsoft.OpenApi.Models;
+using Scalar.AspNetCore;
+using Swashbuckle.AspNetCore.SwaggerGen;
+using System.Reflection;
+using System.Threading.RateLimiting;
+
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container
-builder.Services.AddReverseProxy()
-    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+//builder.Services.AddReverseProxy()
+//    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
 
-builder.Services.AddRequestTimeouts();
+builder.Services.AddRequestTimeouts(
+//options =>
+//{
+//    options.DefaultPolicy = new RequestTimeoutPolicy
+//    {
+//        Timeout = TimeSpan.FromSeconds(5)
+//    };
+//}
+);
 
 builder.Services.AddCors(options =>
 {
@@ -45,17 +61,40 @@ builder.Services.AddAuthentication(options =>
         options.ClientSecret = builder.Configuration["oidc:ClientSecret"];
     });
 
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddControllers().AddNewtonsoftJson();
+builder.Services.AddProblemDetails();
+//builder.Services.AddEndpointsApiExplorer(); //https://stackoverflow.com/questions/71932980/what-is-addendpointsapiexplorer-in-asp-net-core-6
 
+builder.Services.AddApiVersioning(options =>
+{   // Core API Versioning services with support for Minimal APIs
+    options.DefaultApiVersion = new ApiVersion(1, 0);
+    options.AssumeDefaultVersionWhenUnspecified = true;
+    options.ReportApiVersions = true;
+    options.ApiVersionReader = new HeaderApiVersionReader("api-version");
+}).AddMvc()             // API version-aware extensions for MVC Core with controllers (not full MVC)
+  .AddApiExplorer(options =>
+  {
+      // add the versioned api explorer, which also adds IApiVersionDescriptionProvider service
+      // note: the specified format code will format the version as "'v'major[.minor][-status]"
+      options.GroupNameFormat = "'v'VVV";
+
+      // note: this option is only necessary when versioning by url segment. the SubstitutionFormat
+      // can also be used to control the format of the API version in route templates
+      options.SubstituteApiVersionInUrl = true;
+  });    // API version-aware API Explorer extensions
+
+//builder.Services.AddOpenApi();
+builder.Services.AddTransient<IConfigureOptions<SwaggerGenOptions>, ConfigureSwaggerOptions>();
 builder.Services.AddSwaggerGen(s =>
 {
-    s.SwaggerDoc("v1", new OpenApiInfo
-    {
-        Version = "v1",
-        Title = "Minimal API",
-        Description = "Minimal API Swagger Surface"
-    });
+    //s.SwaggerDoc("v1", new OpenApiInfo
+    //{
+    //    Version = "v1",
+    //    Title = "Minimal API",
+    //    Description = "Minimal API Swagger Surface"
+    //});
+
+    s.OperationFilter<SwaggerDefaultValues>();
 
     s.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -80,7 +119,6 @@ builder.Services.AddSwaggerGen(s =>
                             Array.Empty<string>()
                         }
                     });
-
 });
 
 builder.Services.AddRateLimiter(options =>
@@ -97,7 +135,10 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
+
 var app = builder.Build();
+
+//var weather = app.NewVersionedApi("weather");
 
 //app.UseIpRateLimiting();
 // Configure the HTTP request pipeline.
@@ -107,7 +148,8 @@ if (app.Environment.IsDevelopment())
     // Enable middleware to serve generated Swagger as a JSON endpoint.
     app.UseSwagger(options =>
     {
-       // options.SerializeAsV2 = true;
+        options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi2_0;
+        //options.SerializeAsV2 = true;
     });
 
     // Enable middleware to serve swagger-ui (HTML, JS, CSS, etc.),
@@ -118,9 +160,20 @@ if (app.Environment.IsDevelopment())
         //string swaggerJsonBasePath = string.IsNullOrWhiteSpace(c.RoutePrefix) ? "." : "..";
         //c.SwaggerEndpoint($"{swaggerJsonBasePath}/swagger/v2/swagger.json", "My API");
 
-        c.SwaggerEndpoint("v1/swagger.json", "My API");
+        //c.SwaggerEndpoint("v1/swagger.json", "My API");
+
+        var descriptions = app.DescribeApiVersions();
+
+        // build a swagger endpoint for each discovered API version
+        foreach (var description in descriptions)
+        {
+            var url = $"/swagger/{description.GroupName}/swagger.json";
+            var name = description.GroupName.ToUpperInvariant();
+            c.SwaggerEndpoint(url, name);
+        }
 
     });
+
 
     IdentityModelEventSource.ShowPII = true;
     IdentityModelEventSource.LogCompleteSecurityArtifact = true;
@@ -133,8 +186,10 @@ else
 app.UseHttpsRedirection();
 
 app.UseRouting();
-app.UseRateLimiter();
 app.UseCors("MyPolicy");
+app.UseRateLimiter();
+
+app.UseRequestTimeouts();
 
 //app.UseAuthentication();
 
@@ -148,14 +203,13 @@ app.Use(async (context, next) =>
     await next();
 });
 
+//app.MapReverseProxy();
 
-app.UseRequestTimeouts();
-
-app.MapReverseProxy();
-
+//app.MapScalarApiReference();
+//app.MapControllers();
 app.UseEndpoints(endpoints =>
 {
-    endpoints.MapControllers().RequireCors("MyPolicy");
+    _ = endpoints.MapControllers().RequireCors("MyPolicy");
 });
 
 // Example of a simple endpoint with request timeout, should start without debugging for test
@@ -172,6 +226,6 @@ app.MapGet("/time-out", [RequestTimeout(1000)] async (HttpContext context) =>
 
     return Results.Content("No timeout.", "text/plain");
 });
-    //.WithRequestTimeout(TimeSpan.FromSeconds(1));
+//.WithRequestTimeout(TimeSpan.FromSeconds(1));
 
 app.Run();
